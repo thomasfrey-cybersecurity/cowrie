@@ -181,7 +181,6 @@ gcc version {version} (Debian {version}-5)"""
 
     def generate_file(self, outfile: str) -> None:
         data = b""
-        # TODO: make sure it is written to temp file, not downloads
         safeoutfile = temp_download_path("gcc")
 
         # Data contains random garbage from an actual file, so when
@@ -202,6 +201,9 @@ gcc version {version} (Debian {version}-5)"""
         # Create file for the protocol
         self.fs.mkfile(outfile, self.user["uid"], self.user["gid"], len(data), 33188)
         self.fs.update_realfile(self.fs.getfile(outfile), safeoutfile)
+        # The connection owns this file, as it owns a redirect target: logout
+        # stores it by hash. Without this it stays in download_path for good.
+        self.fs.backing_files[safeoutfile] = outfile
 
         # Segfault command
         class segfault_command(HoneyPotCommand):

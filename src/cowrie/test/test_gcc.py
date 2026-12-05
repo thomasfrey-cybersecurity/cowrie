@@ -10,11 +10,14 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from twisted.internet.task import Clock
 
+from cowrie.shell import fs
 from cowrie.shell.protocol import HoneyPotInteractiveProtocol
+from cowrie.shell.server import CowrieServer
 from cowrie.test.fake_server import FakeAvatar, FakeServer
 from cowrie.test.fake_transport import FakeTransport
 
@@ -46,6 +49,21 @@ class GccTests(unittest.TestCase):
 
         self.assertTrue(self.proto.fs.exists("/root/a.out"))
         self.assertEqual(self.tr.value(), PROMPT)
+
+    def test_output_file_is_stored_when_the_connection_ends(self) -> None:
+        """The host file behind the compiled program belongs to the
+        connection, like a redirect target: logout stores it by hash, so no
+        temp file is left in download_path."""
+        self.proto.lineReceived(b"gcc /tmp/x.c")
+        self.clock.advance(2)
+        node = self.proto.fs.getfile("/root/a.out")
+        assert node is not None
+        realfile = node[fs.A_REALFILE]
+        self.addCleanup(Path(realfile).unlink, missing_ok=True)
+
+        self.assertIn(realfile, self.proto.fs.backing_files)
+        CowrieServer.logout(self.proto.user.server, None)
+        self.assertFalse(os.path.exists(realfile))
 
     def test_ctrl_c_stops_compile(self) -> None:
         self.proto.lineReceived(b"gcc /tmp/x.c")
