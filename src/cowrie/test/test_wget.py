@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from twisted.internet import defer, error
 from twisted.python.failure import Failure
-from twisted.web.client import URI
+from twisted.web.client import URI, ResponseNeverReceived
 from twisted.web.http_headers import Headers
 
 from cowrie.commands.wget import Command_wget
@@ -155,6 +155,32 @@ class WgetArtifactCleanupTests(unittest.TestCase):
             cmd.error(Failure(failure))
 
             self.assertEqual(writes, [], type(failure).__name__)
+            self.assertEqual(cmd.exit_code, 1)
+
+    def test_reply_that_never_came_reports_no_data(self) -> None:
+        # A server that takes the request and closes the connection without a
+        # reply. Seen on a sensor: 30 sessions in one day, each an unhandled
+        # error with a traceback in the log. GNU wget says "No data received."
+        # and says nothing with -q.
+        for quiet, expected in ((False, [b"No data received.\n"]), (True, [])):
+            cmd = Command_wget.__new__(Command_wget)
+            cmd.protocol = self.proto
+            writes: list[bytes] = []
+            cmd.errorWritefn = lambda data, writes=writes: writes.append(data)  # type: ignore[misc]
+            cmd.exit = lambda code=None: None  # type: ignore[method-assign]
+            cmd.url = b"http://192.0.2.1:8090/file"
+            cmd.host = "192.0.2.1"
+            cmd.port = 8090
+            cmd.quiet = quiet
+            cmd.artifact = Artifact("wget-download")
+
+            with mock.patch.object(Command_wget._log, "failure") as unhandled:
+                cmd.error(
+                    Failure(ResponseNeverReceived([Failure(error.ConnectionDone())]))
+                )
+
+            self.assertEqual(writes, expected)
+            unhandled.assert_not_called()
             self.assertEqual(cmd.exit_code, 1)
 
     def test_ended_ftp_transfer_closes_control_and_reports_timeout(self) -> None:

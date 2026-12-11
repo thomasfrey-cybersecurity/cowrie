@@ -17,6 +17,7 @@ from twisted.internet.protocol import ClientCreator, Protocol
 from twisted.logger import Logger
 from twisted.protocols.ftp import CommandFailed, FTPClient
 from twisted.python import failure
+from twisted.web.client import ResponseNeverReceived
 from twisted.web.iweb import UNKNOWN_LENGTH
 
 from cowrie.core.artifact import Artifact
@@ -724,7 +725,9 @@ class Command_wget(HoneyPotCommand):
             self.exit()
             return
 
-        if response.check(error.ConnectionDone) is not None:
+        # A server that takes the request and closes the connection without a
+        # reply fails the fetch with ResponseNeverReceived, not ConnectionDone.
+        if response.check(error.ConnectionDone, ResponseNeverReceived) is not None:
             self.report("No data received.\n")
             self.exit()
             return
