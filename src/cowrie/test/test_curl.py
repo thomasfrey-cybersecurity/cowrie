@@ -15,10 +15,10 @@ from unittest import mock
 
 from twisted.internet import defer, error
 from twisted.python.failure import Failure
-from twisted.web.client import URI
+from twisted.web.client import URI, ResponseNeverReceived
 from twisted.web.http_headers import Headers
 
-from cowrie.commands.curl import Command_curl
+from cowrie.commands.curl import Command_curl, curl_rate_limiter
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
 from cowrie.shell.command import HoneyPotCommand
@@ -309,3 +309,146 @@ class CurlStdoutOutputTests(unittest.TestCase):
     def test_substitution_captures_dash_output_body(self) -> None:
         self._serve(b"echo got:$(curl -s -o - http://8.8.8.8/page)\n")
         self.assertEqual(self.tr.value(), b"got:fetched-body-bytes\n" + self.PROMPT)
+
+
+class CurlOptionTests(unittest.TestCase):
+    """-m and --connect-timeout take a value; -f, -S and -k are known."""
+
+    PROMPT = b"root@unitTest:~# "
+    BODY = b"fetched-body-bytes\n"
+
+    def setUp(self) -> None:
+        self.proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+        self.tr = FakeTransport("", "31337")
+        self.proto.makeConnection(self.tr)
+        self.tr.clear()
+
+        self.tmpdir = tempfile.mkdtemp()
+        self._orig_artifact_dir = Artifact.artifactDir
+        Artifact.artifactDir = self.tmpdir
+
+    def tearDown(self) -> None:
+        Artifact.artifactDir = self._orig_artifact_dir
+        self.proto.connectionLost()
+        for name in os.listdir(self.tmpdir):
+            os.remove(os.path.join(self.tmpdir, name))
+        os.rmdir(self.tmpdir)
+
+    def _fetched(self, line: bytes, code: int = 200) -> list[str]:
+        """Run a curl line with treq stubbed; return the URLs it asked for."""
+        urls: list[str] = []
+        headers = Headers({b"content-type": [b"text/html"]})
+        response = mock.Mock(length=len(self.BODY), code=code, phrase=b"")
+        response.headers = headers
+
+        def fake_get(url: str, agent: Any = None, **kwargs: Any) -> Any:
+            urls.append(url)
+            return defer.succeed(response)
+
+        def fake_collect(resp: Any, collector: Any) -> Any:
+            collector(self.BODY)
+            return defer.succeed(None)
+
+        with (
+            mock.patch("cowrie.core.download.treq.get", fake_get),
+            mock.patch("cowrie.commands.curl.collect_body", fake_collect),
+            mock.patch.object(curl_rate_limiter, "check", return_value=True),
+            mock.patch("cowrie.commands.curl.abort_body", lambda response: None),
+        ):
+            self.proto.lineReceived(line)
+        return urls
+
+    def test_max_time_value_is_not_the_url(self) -> None:
+        urls = self._fetched(b"curl -s -m 20 -o /tmp/.wi http://8.8.8.8/bin/wi.sh\n")
+        self.assertEqual(urls, ["http://8.8.8.8/bin/wi.sh"])
+        self.assertEqual(self.tr.value(), self.PROMPT)
+        self.assertTrue(self.proto.fs.exists("/tmp/.wi"))
+
+    def test_long_timeouts_take_a_value(self) -> None:
+        urls = self._fetched(
+            b"curl -s --max-time 20 --connect-timeout 5 http://8.8.8.8/page\n"
+        )
+        self.assertEqual(urls, ["http://8.8.8.8/page"])
+        self.assertEqual(self.tr.value(), self.BODY + self.PROMPT)
+
+    def test_max_time_without_a_value(self) -> None:
+        urls = self._fetched(b"curl -m; echo rc=$?\n")
+        self.assertEqual(urls, [])
+        self.assertEqual(
+            self.tr.value(),
+            b"curl: option -m: requires parameter\n"
+            b"curl: try 'curl --help' or 'curl --manual' for more information\n"
+            b"rc=2\n" + self.PROMPT,
+        )
+
+    def test_fail_silent_show_error_location(self) -> None:
+        urls = self._fetched(b"curl -fsSL http://8.8.8.8/page\n")
+        self.assertEqual(urls, ["http://8.8.8.8/page"])
+        self.assertEqual(self.tr.value(), self.BODY + self.PROMPT)
+
+    def test_insecure_is_accepted(self) -> None:
+        self._fetched(b"curl -sk http://8.8.8.8/page\n")
+        self.assertEqual(self.tr.value(), self.BODY + self.PROMPT)
+
+    def test_fail_on_http_error_reports_and_writes_no_body(self) -> None:
+        self._fetched(b"curl -fsSL http://8.8.8.8/missing; echo rc=$?\n", code=404)
+        self.assertEqual(
+            self.tr.value(),
+            b"curl: (22) The requested URL returned error: 404\nrc=22\n" + self.PROMPT,
+        )
+
+    def test_fail_on_http_error_is_silent_with_s(self) -> None:
+        self._fetched(b"curl -fs http://8.8.8.8/missing; echo rc=$?\n", code=404)
+        self.assertEqual(self.tr.value(), b"rc=22\n" + self.PROMPT)
+
+    def test_fail_on_http_error_creates_no_file(self) -> None:
+        self._fetched(b"curl -fsSL -o /tmp/f http://8.8.8.8/missing\n", code=404)
+        self.assertFalse(self.proto.fs.exists("/tmp/f"))
+
+    def test_http_error_without_fail_writes_the_body(self) -> None:
+        self._fetched(b"curl -s http://8.8.8.8/missing; echo rc=$?\n", code=404)
+        self.assertEqual(self.tr.value(), self.BODY + b"rc=0\n" + self.PROMPT)
+
+
+class CurlEmptyReplyTests(unittest.TestCase):
+    """A server that closes the connection without a reply: curl error 52."""
+
+    def setUp(self) -> None:
+        self.proto = HoneyPotInteractiveProtocol(FakeAvatar(FakeServer()))
+        self.tr = FakeTransport("", "31337")
+        self.proto.makeConnection(self.tr)
+        self.tr.clear()
+
+    def tearDown(self) -> None:
+        self.proto.connectionLost()
+
+    def _run(self, line: bytes) -> bytes:
+        def fake_get(url: str, agent: Any = None, **kwargs: Any) -> Any:
+            return defer.fail(ResponseNeverReceived([Failure(error.ConnectionDone())]))
+
+        with (
+            mock.patch("cowrie.core.download.treq.get", fake_get),
+            mock.patch.object(curl_rate_limiter, "check", return_value=True),
+        ):
+            self.proto.lineReceived(line)
+        value: bytes = self.tr.value()
+        return value
+
+    def test_empty_reply_is_reported(self) -> None:
+        self.assertEqual(
+            self._run(b"curl -o /tmp/e http://8.8.8.8/x; echo rc=$?\n"),
+            b"curl: (52) Empty reply from server\nrc=52\nroot@unitTest:~# ",
+        )
+        self.assertFalse(self.proto.fs.exists("/tmp/e"))
+
+    def test_empty_reply_is_silent_with_s(self) -> None:
+        self.assertEqual(
+            self._run(b"curl -s -o /tmp/e http://8.8.8.8/x; echo rc=$?\n"),
+            b"rc=52\nroot@unitTest:~# ",
+        )
+
+    def test_empty_reply_is_shown_with_s_and_show_error(self) -> None:
+        self.assertEqual(
+            self._run(b"curl -sS -o /tmp/e http://8.8.8.8/x; echo rc=$?\n"),
+            b"curl: (52) Empty reply from server\nrc=52\nroot@unitTest:~# ",
+        )

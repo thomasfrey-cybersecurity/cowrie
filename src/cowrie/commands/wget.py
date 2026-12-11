@@ -151,14 +151,15 @@ class Command_wget(HoneyPotCommand):
         self.write("  -O                       write documents to FILE\n")
         self.write("  -q,  --quiet             quiet (no output)\n")
         self.write("  -T,  --timeout=SECONDS   set all timeout values to SECONDS\n")
-        self.write("       --tries=NUMBER      set number of retries to NUMBER\n\n")
+        self.write("  -t,  --tries=NUMBER      set number of retries to NUMBER\n\n")
         self.write("HTTP options:\n")
         self.write("       --header=STRING     insert STRING among the headers\n")
         self.write(
             "       --post-data=STRING  use the POST method; send STRING as the data\n"
         )
+        self.write("       --max-redirect=NUM  maximum redirections allowed per page\n")
         self.write(
-            "       --max-redirect=NUM  maximum redirections allowed per page\n\n"
+            "       --no-check-certificate  don't validate the server's certificate\n\n"
         )
         self.write("Directories:\n")
         self.write("  -P,  --directory-prefix=PREFIX  save files to PREFIX/..\n\n")
@@ -173,19 +174,25 @@ class Command_wget(HoneyPotCommand):
         try:
             optlist, args = getopt.getopt(
                 self.args,
-                "hcqO:TP:",
+                "hcqO:T:t:P:",
                 [
                     "help",
                     "quiet",
                     "header=",
                     "max-redirect=",
+                    "no-check-certificate",
                     "post-data",
                     "timeout=",
                     "tries=",
                 ],
             )
         except getopt.GetoptError as err:
-            self.print_usage_error(f"invalid option -- '{err.opt}'")
+            if "requires argument" not in err.msg:
+                self.print_usage_error(f"invalid option -- '{err.opt}'")
+            elif len(err.opt) == 1:
+                self.print_usage_error(f"option requires an argument -- '{err.opt}'")
+            else:
+                self.print_usage_error(f"option '--{err.opt}' requires an argument")
             self.exit()
             return
 

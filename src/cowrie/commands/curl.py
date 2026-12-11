@@ -14,6 +14,7 @@ from twisted.internet import error, reactor
 from twisted.internet.defer import CancelledError, inlineCallbacks
 from twisted.logger import Logger
 from twisted.python import failure
+from twisted.web.client import ResponseNeverReceived
 from twisted.web.iweb import UNKNOWN_LENGTH
 
 from cowrie.core.artifact import Artifact
@@ -210,6 +211,8 @@ class Command_curl(HoneyPotCommand):
     currentlength: int = 0  # partial size during download
     totallength: int = 0  # total length
     silent: bool = False
+    show_error: bool = False  # -S: with -s, still report why a transfer failed
+    fail_on_error: bool = False  # -f: an HTTP error ends the transfer, no body
     head_request: bool = False
     url: bytes
     host: str
@@ -219,12 +222,30 @@ class Command_curl(HoneyPotCommand):
     def start(self):
         try:
             # curl accepts options anywhere on the line, e.g. `curl URL -o f`.
+            # -m, --connect-timeout and -k are accepted and change nothing:
+            # the transfer has its own timeout and certificate policy.
             optlist, args = getopt.gnu_getopt(
-                self.args, "Lsho:IO", ["help", "manual", "silent", "head"]
+                self.args,
+                "LsSfkho:IOm:",
+                [
+                    "help",
+                    "manual",
+                    "silent",
+                    "show-error",
+                    "fail",
+                    "insecure",
+                    "head",
+                    "max-time=",
+                    "connect-timeout=",
+                ],
             )
         except getopt.GetoptError as err:
-            # TODO: should be 'unknown' instead of 'not recognized'
-            self.errorWrite(f"curl: {err}\n")
+            if "requires argument" in err.msg:
+                dashes = "-" if len(err.opt) == 1 else "--"
+                self.errorWrite(f"curl: option {dashes}{err.opt}: requires parameter\n")
+            else:
+                # TODO: should be 'unknown' instead of 'not recognized'
+                self.errorWrite(f"curl: {err}\n")
             self.errorWrite(
                 "curl: try 'curl --help' or 'curl --manual' for more information\n"
             )
@@ -238,6 +259,10 @@ class Command_curl(HoneyPotCommand):
                 return
             elif opt[0] == "-s" or opt[0] == "--silent":
                 self.silent = True
+            elif opt[0] == "-S" or opt[0] == "--show-error":
+                self.show_error = True
+            elif opt[0] == "-f" or opt[0] == "--fail":
+                self.fail_on_error = True
             elif opt[0] == "-I" or opt[0] == "--head":
                 self.head_request = True
 
@@ -389,6 +414,16 @@ class Command_curl(HoneyPotCommand):
         total_length = None if response.length == UNKNOWN_LENGTH else response.length
         self.totallength = total_length or 0
 
+        if self.fail_on_error and response.code >= 400:
+            # -f: no body and no output file; the status says what happened.
+            report_download_failure(self, self.url.decode())
+            self.report_failure(
+                f"curl: (22) The requested URL returned error: {response.code}\n"
+            )
+            self.exit(22)
+            abort_body(response)
+            return
+
         if self.head_request:
             reason = responses.get(response.code, "")
             self.write(f"HTTP/1.1 {response.code} {reason}\n")
@@ -493,6 +528,11 @@ class Command_curl(HoneyPotCommand):
         )
         self.exit()
 
+    def report_failure(self, text: str) -> None:
+        """Write why the transfer failed; -s silences it unless -S is given."""
+        if not self.silent or self.show_error:
+            self.errorWrite(text)
+
     def error(self, response):
         """
         handle any exceptions
@@ -542,6 +582,13 @@ class Command_curl(HoneyPotCommand):
                 f"curl: (7) Failed to connect to {self.host} port {self.port}: Connection timed out\n"
             )
             self.exit()
+            return
+
+        elif response.check(ResponseNeverReceived) is not None:
+            # The server took the request and closed the connection without
+            # sending anything back.
+            self.report_failure("curl: (52) Empty reply from server\n")
+            self.exit(52)
             return
 
         elif response.check(CancelledError) is not None:
