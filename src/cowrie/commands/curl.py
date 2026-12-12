@@ -20,6 +20,7 @@ from twisted.web.iweb import UNKNOWN_LENGTH
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
 from cowrie.core.download import (
+    DEFAULT_TIMEOUT,
     BlockedAddress,
     UnreachableAddress,
     capture_download,
@@ -27,6 +28,7 @@ from cowrie.core.download import (
     fetch,
     outbound_rate_limiter,
     report_download_failure,
+    requested_timeout,
 )
 from cowrie.core.network import (
     DownloadLimitExceeded,
@@ -214,6 +216,7 @@ class Command_curl(HoneyPotCommand):
     show_error: bool = False  # -S: with -s, still report why a transfer failed
     fail_on_error: bool = False  # -f: an HTTP error ends the transfer, no body
     head_request: bool = False
+    timeout: float = DEFAULT_TIMEOUT  # seconds the request waits for the reply (-m)
     url: bytes
     host: str
     port: int
@@ -222,8 +225,8 @@ class Command_curl(HoneyPotCommand):
     def start(self):
         try:
             # curl accepts options anywhere on the line, e.g. `curl URL -o f`.
-            # -m, --connect-timeout and -k are accepted and change nothing:
-            # the transfer has its own timeout and certificate policy.
+            # -m sets how long the request waits for the reply;
+            # --connect-timeout and -k are accepted and change nothing.
             optlist, args = getopt.gnu_getopt(
                 self.args,
                 "LsSfkho:IOm:",
@@ -252,6 +255,7 @@ class Command_curl(HoneyPotCommand):
             self.exit(2)
             return
 
+        max_time = None
         for opt in optlist:
             if opt[0] == "-h" or opt[0] == "--help":
                 self.errorWrite(CURL_HELP)
@@ -265,6 +269,9 @@ class Command_curl(HoneyPotCommand):
                 self.fail_on_error = True
             elif opt[0] == "-I" or opt[0] == "--head":
                 self.head_request = True
+            elif opt[0] == "-m" or opt[0] == "--max-time":
+                max_time = opt[1]
+        self.timeout = requested_timeout(max_time)
 
         url = ""
         if args:
@@ -388,7 +395,7 @@ class Command_curl(HoneyPotCommand):
             url,
             method="head" if self.head_request else "get",
             headers=headers,
-            timeout=10,
+            timeout=self.timeout,
             max_redirects=0,
         )
 

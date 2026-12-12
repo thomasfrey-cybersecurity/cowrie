@@ -425,14 +425,17 @@ class WgetOptionValueTests(unittest.TestCase):
         os.rmdir(self.tmpdir)
 
     def _fetched(self, line: bytes) -> list[str]:
-        """Run a wget line with treq stubbed; return the URLs it asked for."""
+        """Run a wget line with treq stubbed; return the URLs it asked for.
+        The time each request waits for its reply goes to self.timeouts."""
         urls: list[str] = []
+        self.timeouts: list[float] = []
         headers = Headers({b"content-type": [b"text/html"]})
         response = mock.Mock(length=len(self.BODY), code=200, phrase=b"OK")
         response.headers = headers
 
         def fake_get(url: str, agent: Any = None, **kwargs: Any) -> Any:
             urls.append(url)
+            self.timeouts.append(kwargs["timeout"])
             return defer.succeed(response)
 
         def fake_collect(resp: Any, collector: Any) -> Any:
@@ -458,6 +461,23 @@ class WgetOptionValueTests(unittest.TestCase):
             b"busybox wget -q -T 20 -O /tmp/.wi http://8.8.8.8/bin/wi.sh\n"
         )
         self.assertEqual(urls, ["http://8.8.8.8/bin/wi.sh"])
+
+    def test_timeout_sets_the_wait_for_the_reply(self) -> None:
+        self._fetched(b"wget -q -T 20 -O /tmp/.wi http://8.8.8.8/bin/wi.sh\n")
+        self.assertEqual(self.timeouts, [20])
+        self._fetched(b"wget -q --timeout=2.5 -O- http://8.8.8.8/p\n")
+        self.assertEqual(self.timeouts, [2.5])
+
+    def test_timeout_has_a_default_and_a_ceiling(self) -> None:
+        self._fetched(b"wget -q -O- http://8.8.8.8/p\n")
+        self.assertEqual(self.timeouts, [10])
+        self._fetched(b"wget -q -T 900 -O- http://8.8.8.8/p\n")
+        self.assertEqual(self.timeouts, [60])
+        # 0 is no limit to wget: the longest wait.
+        self._fetched(b"wget -q -T 0 -O- http://8.8.8.8/p\n")
+        self.assertEqual(self.timeouts, [60])
+        self._fetched(b"wget -q -T soon -O- http://8.8.8.8/p\n")
+        self.assertEqual(self.timeouts, [10])
 
     def test_tries_value_is_not_the_url(self) -> None:
         urls = self._fetched(b"wget -q -t 1 -T 20 -O- http://8.8.8.8/page\n")

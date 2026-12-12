@@ -35,6 +35,32 @@ if TYPE_CHECKING:
 # Redirect codes that send the client to a new location.
 _REDIRECT_CODES = (301, 302, 303, 307, 308)
 
+# How long a download waits for the server's reply unless its command asks
+# for another time, and the longest it waits when asked (wget -T, curl -m):
+# a slow server gets the time the command gives it, but a session cannot
+# hold a connection open for minutes.
+DEFAULT_TIMEOUT = 10
+MAX_REQUESTED_TIMEOUT = 60
+
+
+def requested_timeout(value: str | None) -> float:
+    """The seconds a download waits for the server's reply, from the value
+    of a timeout option such as wget -T or curl -m. 0 means no limit to both
+    commands, so it gets the longest wait; a value that is not a positive
+    number, or no option at all, gets DEFAULT_TIMEOUT."""
+    if value is None:
+        return DEFAULT_TIMEOUT
+    try:
+        seconds = float(value)
+    except ValueError:
+        return DEFAULT_TIMEOUT
+    if seconds == 0:
+        return MAX_REQUESTED_TIMEOUT
+    if not seconds > 0:
+        # negative, or not a number at all (nan)
+        return DEFAULT_TIMEOUT
+    return min(seconds, MAX_REQUESTED_TIMEOUT)
+
 
 class BlockedAddress(Exception):
     """The requested host resolves to an address the honeypot must not reach."""
@@ -124,7 +150,7 @@ def fetch(
     url: str,
     method: str = "get",
     headers: dict[Any, Any] | None = None,
-    timeout: int = 10,
+    timeout: float = DEFAULT_TIMEOUT,
     max_redirects: int = 5,
 ) -> Generator[Deferred[Any], Any, Any]:
     """Fetch ``url``, validating every hop and connecting to what was validated.

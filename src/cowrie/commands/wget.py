@@ -22,6 +22,7 @@ from twisted.web.iweb import UNKNOWN_LENGTH
 from cowrie.core.artifact import Artifact
 from cowrie.core.config import CowrieConfig
 from cowrie.core.download import (
+    DEFAULT_TIMEOUT,
     BlockedAddress,
     UnreachableAddress,
     capture_download,
@@ -29,6 +30,7 @@ from cowrie.core.download import (
     fetch,
     outbound_rate_limiter,
     report_download_failure,
+    requested_timeout,
 )
 from cowrie.core.network import (
     DownloadLimitExceeded,
@@ -101,6 +103,7 @@ class Command_wget(HoneyPotCommand):
 
     limit_size: int = CowrieConfig.getint("honeypot", "download_limit_size", fallback=0)
     quiet: bool = False
+    timeout: float = DEFAULT_TIMEOUT  # seconds the request waits for the reply (-T)
 
     outfile: str | None = None  # outfile is the file saved inside the honeypot
     artifact: (
@@ -212,11 +215,15 @@ class Command_wget(HoneyPotCommand):
 
         self.outfile = None
         self.quiet = False
+        timeout = None
         for opt in optlist:
             if opt[0] == "-O":
                 self.outfile = opt[1]
             elif opt[0] in ["-q", "--quiet"]:
                 self.quiet = True
+            elif opt[0] in ["-T", "--timeout"]:
+                timeout = opt[1]
+        self.timeout = requested_timeout(timeout)
 
         # for some reason getopt doesn't recognize "-O -"
         # use try..except for the case if passed command is malformed
@@ -359,7 +366,7 @@ class Command_wget(HoneyPotCommand):
             "User-Agent": [f"Wget/{self.wget_version} (linux-gnu)"]
         }
 
-        return fetch(reactor, url, headers=headers, timeout=10)
+        return fetch(reactor, url, headers=headers, timeout=self.timeout)
 
     def ftpDownload(self, urldata: parse.ParseResult) -> Any:
         """
