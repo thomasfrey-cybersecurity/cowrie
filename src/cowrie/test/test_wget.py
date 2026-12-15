@@ -183,6 +183,32 @@ class WgetArtifactCleanupTests(unittest.TestCase):
             unhandled.assert_not_called()
             self.assertEqual(cmd.exit_code, 1)
 
+    def test_refused_connection_reports_connection_refused(self) -> None:
+        # A server whose port is closed. Seen on a sensor: 34 sessions in one
+        # day, each an unhandled error with a traceback in the log. GNU wget
+        # says "failed: Connection refused." and says nothing with -q.
+        for quiet, expected in (
+            (False, [b"failed: Connection refused.\n"]),
+            (True, []),
+        ):
+            cmd = Command_wget.__new__(Command_wget)
+            cmd.protocol = self.proto
+            writes: list[bytes] = []
+            cmd.errorWritefn = lambda data, writes=writes: writes.append(data)  # type: ignore[misc]
+            cmd.exit = lambda code=None: None  # type: ignore[method-assign]
+            cmd.url = b"http://192.0.2.1:8090/file"
+            cmd.host = "192.0.2.1"
+            cmd.port = 8090
+            cmd.quiet = quiet
+            cmd.artifact = Artifact("wget-download")
+
+            with mock.patch.object(Command_wget._log, "failure") as unhandled:
+                cmd.error(Failure(error.ConnectionRefusedError()))
+
+            self.assertEqual(writes, expected)
+            unhandled.assert_not_called()
+            self.assertEqual(cmd.exit_code, 1)
+
     def test_ended_ftp_transfer_closes_control_and_reports_timeout(self) -> None:
         # For FTP, ending the artifact closes the control connection; FTPClient
         # then fails the retrieve with ConnectionLost. That must be reported as

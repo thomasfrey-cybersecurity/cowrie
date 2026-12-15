@@ -737,6 +737,11 @@ class Command_wget(HoneyPotCommand):
             self.exit()
             return
 
+        if response.check(error.ConnectionRefusedError) is not None:
+            self.report("failed: Connection refused.\n")
+            self.exit()
+            return
+
         self._log.failure("Unhandled wget error", failure=response)
         self.report("\n")
         self.exit()
